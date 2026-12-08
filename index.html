@@ -40,6 +40,9 @@
     .sensor-val { font-size: 1.2em; font-weight: bold; color: #2c7a2c; }
     hr { border: none; border-top: 1px solid #e0e0e0; margin: 10px 0; }
     .ultima-act { text-align: center; font-size: 0.75em; color: #999; margin-top: 10px; }
+    .umbral-sector { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 0.8em; color: #555; }
+    .umbral-sector input { width: 60px; padding: 4px; border: 1px solid #ccc; border-radius: 6px; font-size: 0.95em; }
+    .umbral-sector button { background: #2c7a2c; color: white; padding: 4px 10px; }
   </style>
 </head>
 <body>
@@ -69,10 +72,10 @@
 <div class="card">
   <h2>💧 Electroválvulas de Riego</h2>
   <div class="fila">
-    <span style="font-size:0.85em">Umbral humedad suelo:</span>
+    <span style="font-size:0.85em">Mismo umbral para los 4 sectores:</span>
     <div class="umbral-form">
-      <input type="number" id="inp-umb-hum" min="0" max="100" value="40">
-      <button onclick="enviarUmbral('UMB_HUM','inp-umb-hum')">Aplicar</button>
+      <input type="number" id="inp-umb-hum" min="0" max="100" placeholder="—">
+      <button onclick="enviarUmbral('UMB_HUM','inp-umb-hum')">Aplicar a todos</button>
     </div>
   </div>
   <hr>
@@ -170,9 +173,34 @@ function enviarCmd(cmd) {
 }
 
 function enviarUmbral(param, inputId) {
-  const val = document.getElementById(inputId).value;
+  const el = document.getElementById(inputId);
+  const val = parseInt(el.value, 10);
+  if (isNaN(val) || val < 0 || val > 100) { alert("Ingresá un valor entre 0 y 100"); return; }
   enviarCmd("SET_" + param + ":" + val);
+  if (param === "UMB_HUM") {
+    for (let i = 0; i < 4; i++) { estado.umbralHum[i] = val; delete editando["inp-umb-hum-" + i]; }
+  }
+  delete editando[inputId];
+  el.blur();
+  renderizar();
 }
+
+// Umbral de humedad de un solo sector (para adaptar el riego a cada cultivo)
+function enviarUmbralSector(i) {
+  const id = "inp-umb-hum-" + i;
+  const val = parseInt(document.getElementById(id).value, 10);
+  if (isNaN(val) || val < 0 || val > 100) { alert("Ingresá un valor entre 0 y 100"); return; }
+  enviarCmd("SET_UMB_HUM_" + (i + 1) + ":" + val);
+  estado.umbralHum[i] = val;
+  delete editando[id];
+  renderizar();
+}
+
+// Lo que el usuario está escribiendo en un umbral no se pisa con los datos que llegan cada 5 s
+let editando = {};
+document.addEventListener("input", (e) => {
+  if (e.target.id && e.target.id.startsWith("inp-umb")) editando[e.target.id] = e.target.value;
+});
 
 // ===================== ESTADO LOCAL =====================
 let estado = {
@@ -180,7 +208,7 @@ let estado = {
   temperatura:  [0,0],
   humedadAmb:   [0,0],
   luz:          [0,0],
-  umbralHum: 40, umbralTemp: 30, umbralLuz: 30,
+  umbralHum: [40,40,40,40], umbralTemp: 30, umbralLuz: 30,
   estadoValvula:     [false,false,false,false],
   estadoVentilador:  [false,false],
   estadoLuz:         [false,false],
@@ -203,9 +231,17 @@ function parsearDatos(msg) {
   estado.luz            = p[4].split(",").map(Number);
 
   const umbs = p[5].split(",").map(Number);
-  estado.umbralHum  = umbs[0];
-  estado.umbralTemp = umbs[1];
-  estado.umbralLuz  = umbs[2];
+  if (umbs.length >= 6) {
+    // Formato nuevo: humedad de los 4 sectores, temperatura, luz
+    estado.umbralHum  = umbs.slice(0, 4);
+    estado.umbralTemp = umbs[4];
+    estado.umbralLuz  = umbs[5];
+  } else {
+    // Formato anterior (un solo umbral de humedad)
+    estado.umbralHum  = [umbs[0], umbs[0], umbs[0], umbs[0]];
+    estado.umbralTemp = umbs[1];
+    estado.umbralLuz  = umbs[2];
+  }
 
   estado.estadoValvula    = p[6].split(",").map(v => v==="1");
   estado.estadoVentilador = p[7].split(",").map(v => v==="1");
@@ -218,6 +254,12 @@ function parsearDatos(msg) {
 }
 
 // ===================== RENDER =====================
+function ponerValor(id, valor) {
+  const el = document.getElementById(id);
+  if (document.activeElement === el || id in editando) return;
+  el.value = valor;
+}
+
 function barra(val, umbral) {
   const color = val < umbral ? "#c0392b" : "#2c7a2c";
   return `<div class="barra-bg"><div class="barra-fill" style="width:${val}%;background:${color}"></div></div>`;
@@ -230,10 +272,14 @@ function renderizar() {
     document.getElementById("hamb"+i).textContent = estado.humedadAmb[i].toFixed(1) + "%";
   }
 
-  // Umbrales en inputs
-  document.getElementById("inp-umb-hum").value  = estado.umbralHum;
-  document.getElementById("inp-umb-temp").value = estado.umbralTemp;
-  document.getElementById("inp-umb-luz").value  = estado.umbralLuz;
+  // Umbrales en inputs (sin pisar lo que el usuario está escribiendo)
+  const todosIguales = estado.umbralHum.every(v => v === estado.umbralHum[0]);
+  ponerValor("inp-umb-hum",  todosIguales ? estado.umbralHum[0] : "");
+  ponerValor("inp-umb-temp", estado.umbralTemp);
+  ponerValor("inp-umb-luz",  estado.umbralLuz);
+
+  // Recordar qué campo tenía el foco, porque la lista de válvulas se vuelve a dibujar
+  const activo = document.activeElement && document.activeElement.id;
 
   // Válvulas
   let htmlV = "";
@@ -241,11 +287,18 @@ function renderizar() {
     const on   = estado.estadoValvula[i];
     const auto = estado.modoValvula[i];
     const hum  = estado.humedadSuelo[i];
+    const umb  = estado.umbralHum[i];
+    const idU  = "inp-umb-hum-" + i;
+    const valU = (idU in editando) ? editando[idU] : umb;
     htmlV += `<div class="fila">
       <div>
         <div class="nombre">Electroválvula ${i+1}</div>
-        <div class="sensores">Humedad: ${hum}% (umbral: ${estado.umbralHum}%)</div>
-        ${barra(hum, estado.umbralHum)}
+        <div class="sensores">Humedad: ${hum}% (umbral: ${umb}%)</div>
+        ${barra(hum, umb)}
+        <div class="umbral-sector">Umbral del sector:
+          <input type="number" id="${idU}" min="0" max="100" value="${valU}">%
+          <button onclick="enviarUmbralSector(${i})">Aplicar</button>
+        </div>
       </div>
       <div class="botones">
         <span class="badge ${on?"on":"off"}">${on?"ABIERTA":"CERRADA"}</span>
@@ -256,6 +309,10 @@ function renderizar() {
     </div>${i<3?"<hr>":""}`;
   }
   document.getElementById("valvulas").innerHTML = htmlV;
+  if (activo && activo.startsWith("inp-umb-hum-")) {
+    const el = document.getElementById(activo);
+    if (el) { el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch (e) {} }
+  }
 
   // Ventiladores
   let htmlVt = "";
